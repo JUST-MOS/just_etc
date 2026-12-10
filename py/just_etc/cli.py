@@ -35,6 +35,9 @@ def main():
     parser.add_argument("--nexp", type=int, default=4, help="Number of split exposures (default: 4)")
     parser.add_argument("--mode", type=str, choices=["fast", "balanced", "accurate"], default="fast", help="ETC calculation mode (default: 'fast')")
 
+    parser.add_argument("--sky-model", choices=("auto", "lenghu-dark", "lenghu-half-moon", "legacy"),
+                        default="auto", help="Select the JUST ground sky and reference geometry")
+
     # Calculation mode switches
     parser.add_argument("--texp", type=float, default=None, help="Single exposure time in seconds (if specified, calculates SNR)")
     parser.add_argument("--target-snr", type=float, default=None, help="Target SNR to solve exposure time for (e.g. 5.0 or 8.0)")
@@ -45,7 +48,9 @@ def main():
     # 1. Initialize ETC engine
     etc = JUSTExposureTimeCalculator(calc_mode=args.mode)
     r_eff_val = args.reff if args.target == "extended" else 0.0
-    etc.set_obs_conditions(seeing_fwhm_800=args.seeing, r_eff=r_eff_val)
+    etc.set_obs_conditions(sky_model=args.sky_model, seeing_fwhm_800=args.seeing, r_eff=r_eff_val)
+
+    print(f"Ground sky: {etc._make_obs().sky_model}")
 
     # 2. Resolve & Load SED template
     template_path = resolve_template_path(args.template)

@@ -10,6 +10,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 from .just_etc_api import JUSTExposureTimeCalculator
+from .lenghu_sky import ZENITH_DEG
 from .redrock import _flux_and_ivar
 
 
@@ -29,13 +30,13 @@ def _process_chunk(args):
         n_exp,
         seeing_fwhm,
         zenith_angle,
-        calc_mode,
+        calc_mode, sky_model,
     ) = args
 
     etc = JUSTExposureTimeCalculator(calc_mode=calc_mode)
     etc.set_obs_conditions(
         seeing_fwhm_800=seeing_fwhm,
-        zenith_angle=zenith_angle,
+        zenith_angle=zenith_angle, sky_model=sky_model,
     )
 
     flux_by_band = {band: [] for band in _BANDS}
@@ -96,7 +97,7 @@ def _process_chunk(args):
         wave_by_band,
         flux_by_band,
         ivar_by_band,
-        resolution_by_band,
+        resolution_by_band, mock_observation[0]["sky_model"],
     )
 
 
@@ -145,11 +146,12 @@ def convert_to_redrock_format(
     t_exp=900.0,
     n_exp=4,
     seeing_fwhm=0.8,
-    zenith_angle=45.0,
+    zenith_angle=None,
     nproc=None,
     target_ids=None,
     calc_mode="fast",
     verbose=False,
+    sky_model="auto",
 ):
     """Simulate a spectral library with JUST and write Redrock-compatible FITS.
 
@@ -172,7 +174,9 @@ def convert_to_redrock_format(
     seeing_fwhm : float
         Seeing FWHM at 800 nm in arcseconds.
     zenith_angle : float
-        Zenith angle in degrees.
+        Zenith angle in degrees. Defaults to X=1.2 (45 degrees for legacy).
+    sky_model : str
+        auto, lenghu-dark, lenghu-half-moon, or legacy.
     nproc : int or None
         Worker process count. ``None`` or a non-positive value uses the
         available CPU count, capped at the number of spectra. Use ``1`` for a
@@ -216,6 +220,8 @@ def convert_to_redrock_format(
         raise ValueError("n_exp must be a positive integer")
     if not np.isfinite(seeing_fwhm) or seeing_fwhm <= 0.0:
         raise ValueError("seeing_fwhm must be finite and positive")
+    if zenith_angle is None:
+        zenith_angle = 45.0 if sky_model == "legacy" else ZENITH_DEG
     if not np.isfinite(zenith_angle) or zenith_angle < 0.0:
         raise ValueError("zenith_angle must be finite and non-negative")
 
@@ -244,7 +250,7 @@ def convert_to_redrock_format(
             int(n_exp),
             float(seeing_fwhm),
             float(zenith_angle),
-            calc_mode,
+            calc_mode, sky_model,
         )
         for chunk_index, indices in enumerate(index_chunks)
     ]
@@ -288,6 +294,7 @@ def convert_to_redrock_format(
         )
 
     primary = fits.PrimaryHDU()
+    primary.header["SKYMODEL"] = ordered_results[0][5]
     primary.header["ORIGIN"] = "JUST ETC"
     primary.header["CONTENT"] = "Redrock-compatible simulated spectral library"
     primary.header["EXPTIME"] = (float(t_exp), "Seconds per exposure")

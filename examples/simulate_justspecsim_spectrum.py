@@ -35,6 +35,7 @@ JUST_ETC_SOURCE = Path(__file__).resolve().parents[1] / "py"
 if str(JUST_ETC_SOURCE) not in sys.path:
     sys.path.insert(0, str(JUST_ETC_SOURCE))
 
+from just_etc.lenghu_sky import ZENITH_DEG
 from just_etc import JUSTExposureTimeCalculator, write_redrock_mock_spectrum
 
 
@@ -239,7 +240,7 @@ def simulate_justspecsim_spectrum(
     exposure_time=180.0,
     exposures=1,
     seeing=0.8,
-    zenith_angle=45.0,
+    zenith_angle=ZENITH_DEG,
     effective_radius=0.0,
     ebv=0.03,
     noise_seed=42,
@@ -352,6 +353,7 @@ def simulate_justspecsim_spectrum(
             "EXPTIME": (exposure_time, "Seconds per exposure"),
             "NEXP": (exposures, "Number of co-added exposures"),
             "SEEING": (seeing, "FWHM at 800 nm [arcsec]"),
+            "SKYMODEL": mock_observation[0]["sky_model"],
             "ZENITH": (zenith_angle, "Zenith angle [deg]"),
             "REFF": (effective_radius, "Effective radius [arcsec]"),
             "EBV": (ebv, "Galactic E(B-V)"),
@@ -400,7 +402,7 @@ def _parse_args():
     parser.add_argument("--exposure-time", type=float, default=900.0)
     parser.add_argument("--exposures", type=int, default=4)
     parser.add_argument("--seeing", type=float, default=0.8)
-    parser.add_argument("--zenith-angle", type=float, default=45.0)
+    parser.add_argument("--zenith-angle", type=float, default=ZENITH_DEG)
     parser.add_argument("--effective-radius", type=float, default=0.0)
     parser.add_argument("--ebv", type=float, default=0.03)
     parser.add_argument("--noise-seed", type=int, default=42)

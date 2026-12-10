@@ -147,3 +147,11 @@ DESI/Redrock workflows require their own dependencies and input datasets. The
 ``examples/simulate_justspecsim_spectrum.py`` bridge additionally requires a
 ``just_specsim`` checkout containing its BGS basis templates; see
 ``examples/README.md`` for the unit convention and command-line example.
+
+JUST sky background
+-------------------
+
+The bundled JUST instrument uses the Lenghu 4300 m dark-sky reference at
+airmass 1.2. Use ``just-etc --sky-model lenghu-half-moon`` for the half-Moon
+reference or ``--sky-model legacy`` for the earlier background. See the
+`sky model and observing conditions <doc/lenghu_sky.md>`_.

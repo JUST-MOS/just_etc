@@ -27,13 +27,19 @@ The instrument default is bundled `data/spec.dat`. Override it explicitly with
 ```python
 etc.set_obs_conditions(
     seeing_fwhm_800=0.8,  # arcsec at 800 nm
-    zenith_angle=45.0,   # degrees
+    sky_model="lenghu-dark",  # sets the X=1.2 reference geometry
     ebv=0.03,
     r_eff=0.5,           # arcsec; 0 for a spatial point source
     decenter=0.03,       # arcsec
     lunar_za=135.0,      # degrees; moon below the horizon
 )
 ```
+
+The bundled JUST instrument defaults to the Lenghu 4300 m dark reference.
+Use `sky_model="lenghu-half-moon"` for the half-Moon reference, or
+`sky_model="legacy"` to reproduce the earlier background. See the
+[Lenghu sky model](lenghu_sky.md) for observing geometry, fallback behavior,
+and the distinction between sky radiance and source extinction.
 
 Additional parameters and defaults are in `JUSTExposureTimeCalculator._DEFAULTS`.
 The three calculation modes are `fast`, `balanced`, and `accurate`. The API default

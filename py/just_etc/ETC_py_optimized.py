@@ -871,6 +871,12 @@ def gsGetNoise(spectro, obs, i_arm, fieldang, t_exp, flags,
                N_IR_OH_LINE=None, OHDATA=None, AtmTransKP=None, MKTrans_3mm=None):
     """Construct noise vector and associated sky model for a spectrograph arm."""
 
+    if getattr(obs, 'sky_model', 'legacy') != 'legacy':
+        from .lenghu_sky import pixel_counts
+        sky = pixel_counts(spectro, obs, i_arm, fieldang, t_exp)
+        sf = 1.2 if spectro.Dtype[i_arm] == 1 else 1.0
+        return _background_noise(spectro, i_arm, t_exp, sky, sf)
+
     if gsSKY_UVES_NLINES is None:
         gsSKY_UVES_NLINES = MODEL_GS_SKY_UVES_NLINES
     if gsSKY_UVES_LAMBDA is None:
@@ -1099,8 +1105,13 @@ def gsGetNoise(spectro, obs, i_arm, fieldang, t_exp, flags,
         full_counts = np.interp(np.arange(Npix), pixels_to_calc, res_vals)
         Noise += full_counts
 
-    SkyMod[:] = Noise / sample_factor
+    return _background_noise(spectro, i_arm, t_exp, Noise / sample_factor, sample_factor)
 
+
+def _background_noise(spectro, i_arm, t_exp, SkyMod, sample_factor):
+    """Add detector, stray light and sky subtraction variance to sky shot noise."""
+    Npix = len(SkyMod)
+    Noise = SkyMod * sample_factor
 
     for ipix in range(Npix):
         sky_sysref = SkyMod[ipix]

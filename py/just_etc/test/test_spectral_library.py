@@ -21,6 +21,7 @@ class _FakeCalculator:
             intrinsic = np.asarray(flux, dtype=np.float64)
             result.append({
                 "arm": arm,
+                "sky_model": "lenghu-dark",
                 "wave_aa": np.asarray(wave, dtype=np.float64),
                 "flux_intrinsic": intrinsic,
                 "flux_mock": intrinsic * 1.25,
@@ -78,6 +79,7 @@ def test_convert_to_redrock_format_writes_spectral_library(tmp_path, monkeypatch
         assert np.all(np.isfinite(hdul["B_IVAR"].data))
         assert hdul[0].header["EXPTIME"] == 120.0
         assert hdul[0].header["NEXP"] == 2
+        assert hdul[0].header["SKYMODEL"] == "lenghu-dark"
         assert all(hdu.verify_checksum() == 1 for hdu in hdul)
 
 

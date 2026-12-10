@@ -35,6 +35,7 @@ from astropy.io import fits
 # Ensure local ETC engine is on the path
 # ---------------------------------------------------------------------------
 from .resources import DATA_DIR
+from . import lenghu_sky
 
 _V1_DIR = DATA_DIR
 
@@ -238,8 +239,9 @@ class JUSTExposureTimeCalculator:
     # Default JUST observing conditions
     _DEFAULTS = dict(
         skytype_hex='10003',
+        sky_model='auto',
         seeing_fwhm_800=0.8,    # arcsec FWHM at 800 nm
-        zenith_angle=45.0,      # degrees
+        zenith_angle=lenghu_sky.ZENITH_DEG,  # fixed X=1.2 reference
         ebv=0.03,               # E(B-V)
         field_angle=0.675,      # degrees (typical field position)
         decenter=0.03,          # arcsec (fiber mis-centring)
@@ -270,6 +272,11 @@ class JUSTExposureTimeCalculator:
         self.calc_mode = calc_mode
         self._obs_params = dict(self._DEFAULTS)  # mutable copy
 
+        # Identical copies of the bundled JUST instrument share its site default.
+        if self.spec_file.read_bytes() != (_V1_DIR / 'spec.dat').read_bytes():
+            self._obs_params.update(sky_model='legacy', zenith_angle=45.)
+        self._explicit_zenith = False
+
         # Load spectrograph configuration once
         self._spectro = ETC_py.SpectroAttrib()
         ETC_py.gsReadSpectrographConfig(str(self.spec_file), self._spectro)
@@ -292,11 +299,28 @@ class JUSTExposureTimeCalculator:
         Update observing conditions.  Accepts any keyword from _DEFAULTS:
             seeing_fwhm_800, zenith_angle, ebv, field_angle, decenter,
             lunar_za, lunar_angle, lunar_phase, sysfrac, diffuse_stray,
-            skytype_hex.
+            skytype_hex, sky_model. Explicit legacy sky codes select the legacy
+            background unless a Lenghu preset is also explicitly supplied.
         """
         unknown = set(kwargs) - set(self._DEFAULTS)
         if unknown:
             raise ValueError(f"Unknown observing parameters: {unknown}")
+        if 'skytype_hex' in kwargs and 'sky_model' not in kwargs:
+            kwargs['sky_model'] = 'legacy'
+        mode = kwargs.get('sky_model')
+        if 'sky_model' in kwargs and mode not in lenghu_sky.MODELS:
+            raise ValueError(f'Unknown sky_model {mode!r}')
+        if 'zenith_angle' in kwargs:
+            self._explicit_zenith = True
+        if mode in ('lenghu-dark', 'lenghu-half-moon'):
+            # A named preset supplies its geometry. Explicit arguments in the
+            # same call take precedence and are checked before use.
+            self._obs_params.update(zenith_angle=lenghu_sky.ZENITH_DEG,
+                                    lunar_za=45. if mode == 'lenghu-half-moon' else 135.,
+                                    lunar_angle=60., lunar_phase=0.25)
+            self._explicit_zenith = 'zenith_angle' in kwargs
+        elif mode in ('legacy', 'auto') and not self._explicit_zenith:
+            self._obs_params['zenith_angle'] = 45. if mode == 'legacy' else lenghu_sky.ZENITH_DEG
         self._obs_params.update(kwargs)
 
     # ------------------------------------------------------------------
@@ -313,6 +337,7 @@ class JUSTExposureTimeCalculator:
         obs.lunarZA       = self._obs_params['lunar_za']
         obs.lunarangle    = self._obs_params['lunar_angle']
         obs.lunarphase    = self._obs_params['lunar_phase']
+        obs.sky_model = lenghu_sky.select_reference(self._obs_params["sky_model"], obs)
         return obs
 
     def _configure_spectro(self, n_exp):
@@ -515,6 +540,7 @@ class JUSTExposureTimeCalculator:
 
             results.append(dict(
                 arm       = ia,
+                sky_model = obs.sky_model,
                 wave_nm   = arm_wave_nm,
                 wave_aa   = arm_wave_nm * 10.0,
                 snr_1exp  = snr_1exp,
@@ -596,6 +622,7 @@ class JUSTExposureTimeCalculator:
 
             mock_results.append(dict(
                 arm            = ia,
+                sky_model      = arm["sky_model"],
                 wave_aa        = w_arm,
                 flux_intrinsic = f_int,
                 flux_mock      = f_mock,

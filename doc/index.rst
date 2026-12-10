@@ -6,6 +6,7 @@ JUST ETC documentation
 
    quickstart_zh
    usage
+   lenghu_sky
    migration
    development
    api
