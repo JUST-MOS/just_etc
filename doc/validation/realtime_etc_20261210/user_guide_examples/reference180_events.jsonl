@@ -1,0 +1,8 @@
+{"event":"sample","time_s":-5,"guide_measured_s":-6,"sky_measured_s":-7,"source_factor":1.0,"sky_factor":1.0}
+{"event":"open","time_s":0}
+{"event":"sample","time_s":45,"guide_measured_s":44,"sky_measured_s":43,"source_factor":1.0,"sky_factor":1.0}
+{"event":"sample","time_s":90,"guide_measured_s":89,"sky_measured_s":88,"source_factor":1.0,"sky_factor":1.0}
+{"event":"sample","time_s":135,"guide_measured_s":134,"sky_measured_s":133,"source_factor":1.0,"sky_factor":1.0}
+{"event":"tick","time_s":179}
+{"event":"tick","time_s":180}
+{"event":"close","time_s":182}

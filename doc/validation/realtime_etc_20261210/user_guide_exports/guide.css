@@ -1,0 +1,66 @@
+:root{
+    color-scheme:light;
+    --ink:#162a36;--blue:#134d68;--rule:#a4b9c1;--pale:#eaf2f3;
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#f3f6f6;font-family:"Helvetica Neue","Hiragino Sans GB","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-size:16px;line-height:1.75}
+main{max-width:920px;margin:2rem auto 4rem;padding:2rem 3.6rem 4rem;background:white}
+aside{position:fixed;left:1.5rem;top:2.4rem;width:calc((100vw - 960px)/2 - 2rem);max-width:270px;font-size:.84rem}
+aside p{font-weight:bold;margin:0 0 .8em;color:var(--blue)}
+aside ul{margin:0;padding:0;list-style:none}aside li{margin-bottom:.5em}
+aside a{text-decoration:none;color:#40555f}
+h1,h2,h3{font-weight:700;color:#153548;line-height:1.35;break-after:avoid-page}
+h1{font-size:2.25rem;margin:0 0 .75em;letter-spacing:-.025em}
+h2{font-size:1.45rem;margin:1.8em 0 .5em;padding-top:.5em;border-top:1px solid var(--rule)}
+h3{font-size:1.1rem;margin:1.2em 0 .35em}
+p{margin:.55em 0 .9em}
+a{color:var(--blue);text-underline-offset:.15em}
+code,pre{font-family:"Menlo","Consolas","Hiragino Sans GB",monospace;font-variant-ligatures:none}
+code{font-size:.86em;overflow-wrap:anywhere}
+pre{background:#f1f5f6;border-left:2px solid #739ba9;padding:.72em 1em;margin:.7em 0 1em;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.47;tab-size:4}
+pre code{font-size:.85em;line-height:inherit}
+table{width:100%;border-collapse:collapse;margin:.75em 0 1em;font-size:.9em;line-height:1.55}
+th,td{padding:.50em .62em;text-align:left;vertical-align:top;border-bottom:1px solid #d0dadd;overflow-wrap:anywhere}
+th{background:var(--pale);font-weight:650;color:#163d50;border-block:1px solid #8eaab4}
+tr:nth-child(even) td{background:#f8fafa}
+td code,th code{font-size:.93em}
+img{display:block;max-width:100%;height:auto;margin:0 auto}
+figure{margin:1.3em 0 .9em;break-inside:avoid}
+figcaption{text-align:center;font-size:.86em;color:#425c67;margin:.55em 0}
+math{font-family:"STIX Two Math","Latin Modern Math",math}
+math[display=block]{font-size:112%;margin:.7em 0 1em}
+ol,ul{padding-left:1.55em}li{margin:.4em 0}blockquote{margin:.85em 0;padding:.2em 1em;border-left:3px solid var(--rule)}
+.attachment-print,.mobile-toc{display:none}
+table:has(thead th:nth-child(2):last-child) th:first-child{width:28%}
+.mobile-toc a{color:var(--blue)}
+@media screen and (max-width:1420px){
+    .mobile-toc{display:block;max-width:920px;margin:1.1rem auto 0;padding:0 1.3rem;color:var(--blue)}
+    .mobile-toc summary{cursor:pointer}.mobile-toc ul{padding-left:1.2rem}
+}
+@media (max-width:1420px){aside{display:none}}
+@media (max-width:750px){main{margin:0;padding:1.3rem}body{font-size:15px}table{font-size:.86em}}
+@page{
+    size:A4;margin:17mm 16.5mm 17mm;
+    @top-left{content:"JUST ETC   /   实时曝光观测指南";font:8.2pt "Helvetica Neue","Hiragino Sans GB",sans-serif;color:#3d5966;vertical-align:middle}
+    @bottom-right{content:counter(page) " / " counter(pages);font:8.4pt "Helvetica Neue",sans-serif;color:#3d5966;vertical-align:middle}
+}
+@media print{
+    body,main{margin:0;padding:0;max-width:none;background:white}
+    body{font-size:10.05pt;line-height:1.56;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+    aside,.mobile-toc{display:none}h1{font-size:24pt}h2{font-size:15.4pt;margin:1.15em 0 .44em;padding-top:.32em}h3{font-size:11.5pt}
+    p{margin:.4em 0 .67em;widows:2;orphans:2}
+    table{font-size:9.1pt;line-height:1.43;margin:.54em 0 .8em}
+    thead{display:table-header-group}tr{break-inside:avoid}
+    td,th{padding:.39em .5em}pre{font-size:9.4pt;line-height:1.43;break-inside:avoid}pre code{font-size:.9em}
+    img{max-height:100mm;object-fit:contain}
+    figcaption{font-size:8.4pt}
+    a{color:var(--ink);text-decoration:underline;text-decoration-color:#8a9fa8}
+    .attachment{display:none}.attachment-print{display:inline}
+}
+
+@media print{
+    p:has(+pre), p:has(+table){break-after:avoid-page}
+    figure{margin:.65em 0 .75em}
+    figure img{max-height:112mm}
+    figcaption{text-align:left;font-size:9.0pt;line-height:1.5;color:var(--ink)}
+}
