@@ -12,39 +12,106 @@ FLUX_UNIT = "10**-17 erg/(s cm**2 Angstrom)"
 IVAR_UNIT = "10**34 (s**2 cm**4 Angstrom**2)/erg**2"
 
 
+def _arm_array(values):
+    """Carry masked samples into the finite-value checks for legacy arrays."""
+    return np.ma.asarray(values, dtype=np.float64).filled(np.nan)
+
+
+def _arm_resolution(arm, nwave, spectral_model):
+    """One float32 DESI DIA array. Data[k, j] maps column j to j + k - half."""
+    if arm.get("spectral_model", "center") != spectral_model:
+        raise ValueError("spectral_model must match across all arms and targets")
+    if spectral_model == "center":
+        return np.ones((1, nwave), dtype=np.float32)
+    if spectral_model != "just_lsf":
+        raise ValueError("spectral_model must be 'center' or 'just_lsf'")
+    from .forward import NDIAG
+
+    # A convolved signal cannot be divided by intrinsic FLAM to recover
+    # the calibration, even at positive input flux.
+    for key in ("valid_mask", "response_e_per_flam", "sky_model", "resolution"):
+        if arm.get(key) is None:
+            raise ValueError(f"just_lsf requires {key} for each arm")
+    data = _arm_array(arm["resolution"])
+    if nwave <= NDIAG or data.shape != (NDIAG, nwave):
+        raise ValueError(f"expected resolution shape ({NDIAG}, {nwave}) with nwave > {NDIAG}")
+    if (not np.all(np.isfinite(data)) or np.any(data < 0.)
+            or np.any(data > np.finfo(np.float32).max)):
+        raise ValueError("resolution must be finite, nonnegative and representable as float32")
+    return data.astype(np.float32)
+
+
+def _set_lsf_header(header, sky_model):
+    """Record physical assumptions on the optional forward-model path."""
+    from .forward import NSUBPIX
+
+    header["SPECMOD"] = "just_lsf"
+    header["LSFMODEL"] = ("gsSpectroDist", "Theoretical optical kernel")
+    header["INPUTLSF"] = ("none", "Assumed instrumental broadening of input")
+    header["NSUBPIX"] = (NSUBPIX, "Subpixels per native pixel")
+    header["SKYMODEL"] = sky_model
+
+
+def _sky_metadata(arms):
+    """Reject inconsistent conditions before writing a shared sky header."""
+    if not any(a.get("sky_model") == "lenghu-dynamic" for a in arms):
+        return {}
+    meta = arms[0].get("sky_metadata")
+    if not meta or any(a.get("sky_model") != "lenghu-dynamic" or
+                       a.get("sky_metadata") != meta for a in arms):
+        raise ValueError("Dynamic sky_metadata must match across all arms")
+    return meta
+
+
+def _band_hdus(band, wavelength, flux, ivar, resolution):
+    """Build one band's FITS images, including a target axis for the DIA data."""
+    wave_hdu = fits.ImageHDU(wavelength, name=f"{band}_WAVELENGTH")
+    wave_hdu.header["BUNIT"] = "Angstrom"
+    flux_hdu = fits.ImageHDU(flux, name=f"{band}_FLUX")
+    flux_hdu.header["BUNIT"] = FLUX_UNIT
+    ivar_hdu = fits.ImageHDU(ivar, name=f"{band}_IVAR")
+    ivar_hdu.header["BUNIT"] = IVAR_UNIT
+    return wave_hdu, flux_hdu, ivar_hdu, fits.ImageHDU(resolution, name=f"{band}_RESOLUTION")
+
+
 def _flux_and_ivar(arm_result):
     """Convert one ETC mock arm from physical FLAM to Redrock units."""
-    intrinsic = np.asarray(arm_result["flux_intrinsic"], dtype=np.float64)
-    mock_flux = np.asarray(arm_result["flux_mock"], dtype=np.float64)
-    signal_e = np.asarray(arm_result["signal_e"], dtype=np.float64)
-    noise_e = np.asarray(arm_result["noise_e"], dtype=np.float64)
+    intrinsic = _arm_array(arm_result["flux_intrinsic"])
+    mock_flux = _arm_array(arm_result["flux_mock"])
+    signal_e = _arm_array(arm_result["signal_e"])
+    noise_e = _arm_array(arm_result["noise_e"])
 
     if not (intrinsic.shape == mock_flux.shape == signal_e.shape == noise_e.shape):
         raise ValueError("ETC arm flux, signal, and noise arrays must have matching shapes")
 
-    # signal_e / intrinsic is the electron response to physical FLAM.  Its
-    # inverse converts the ETC electron-space noise back to sigma(F_lambda).
-    sigma_flam = np.full_like(intrinsic, np.inf)
-    valid = (
-        np.isfinite(intrinsic)
-        & np.isfinite(signal_e)
-        & np.isfinite(noise_e)
-        & (intrinsic > 0.0)
-        & (signal_e > 0.0)
-        & (noise_e > 0.0)
-    )
-    sigma_flam[valid] = noise_e[valid] * intrinsic[valid] / signal_e[valid]
+    valid = (np.isfinite(intrinsic) & (intrinsic >= 0.)
+             & np.isfinite(signal_e) & (signal_e >= 0.)
+             & np.isfinite(noise_e) & (noise_e > 0.) & np.isfinite(mock_flux))
+    if "valid_mask" in arm_result:
+        mask = np.ma.asarray(arm_result["valid_mask"]).filled(False)
+        if mask.shape != valid.shape or mask.dtype.kind != "b":
+            raise ValueError("valid_mask must be a boolean array matching the arm flux")
+        valid &= mask
+    if "response_e_per_flam" in arm_result:
+        response = _arm_array(arm_result["response_e_per_flam"])
+        if response.shape != valid.shape:
+            raise ValueError("response_e_per_flam must match the arm flux shape")
+    else:
+        # Older dictionaries cannot determine a response at zero model flux.
+        response = np.divide(signal_e, intrinsic, out=np.zeros_like(intrinsic),
+                             where=valid & (intrinsic > 0.))
+    valid &= np.isfinite(response) & (response > 0.)
 
-    flux = mock_flux * 1.0e17
-    sigma = sigma_flam * 1.0e17
-    ivar = np.zeros_like(sigma)
-    finite_sigma = np.isfinite(sigma) & (sigma > 0.0)
-    ivar[finite_sigma] = 1.0 / sigma[finite_sigma] ** 2
-
-    bad_flux = ~np.isfinite(flux)
-    flux[bad_flux] = 0.0
-    ivar[bad_flux | ~np.isfinite(ivar)] = 0.0
-    return flux.astype(np.float32), ivar.astype(np.float32)
+    # One output flux unit gives R * 1e-17 electrons. Mask values that cannot
+    # be represented in the float32 FITS images, including underflowed IVAR.
+    flux = np.zeros_like(mock_flux, dtype=np.float32)
+    ivar = np.zeros_like(flux)
+    with np.errstate(over="ignore", under="ignore"):
+        flux[valid] = mock_flux[valid] * 1e17
+        ivar[valid] = (response[valid] * 1e-17 / noise_e[valid]) ** 2
+    bad = ~np.isfinite(flux) | ~np.isfinite(ivar) | (ivar <= 0.)
+    flux[bad] = ivar[bad] = 0.
+    return flux, ivar
 
 
 def _build_fibermap(target_id, ra, dec):
@@ -95,6 +162,15 @@ def write_redrock_mock_spectrum(
     -------
     pathlib.Path
         The output path.
+
+    Notes
+    -----
+    IVAR = 0 masks unsupported or uncalibrated pixels. Covered zero-flux
+    models have positive IVAR when the mock supplies an electron response.
+    The sign of a noisy FLUX measurement never determines its weight.
+    The default center-sampled model writes an identity matrix. For
+    ``just_lsf``, RESOLUTION stores the calibrated theoretical JUST matrix
+    in DESI diagonal order. Its input must be free of instrumental broadening.
     """
     output = Path(output).expanduser()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +192,7 @@ def write_redrock_mock_spectrum(
         fits.BinTableHDU(_build_fibermap(target_id, ra, dec), name="FIBERMAP"),
     ]
     score_columns = {"TARGETID": np.array([target_id], dtype=np.int64)}
+    spectral_model = mock_observation[0].get("spectral_model", "center")
 
     for expected_arm, arm_result in enumerate(mock_observation):
         arm = int(arm_result["arm"])
@@ -125,7 +202,7 @@ def write_redrock_mock_spectrum(
             )
 
         band_name = ARM_BANDS[arm].upper()
-        wavelength = np.asarray(arm_result["wave_aa"], dtype=np.float64)
+        wavelength = _arm_array(arm_result["wave_aa"])
         flux, ivar = _flux_and_ivar(arm_result)
         snr = np.asarray(arm_result["snr"], dtype=np.float64)
         if wavelength.ndim != 1 or wavelength.shape != flux.shape or snr.shape != flux.shape:
@@ -133,20 +210,9 @@ def write_redrock_mock_spectrum(
         if not np.all(np.isfinite(wavelength)) or not np.all(np.diff(wavelength) > 0.0):
             raise ValueError(f"arm {arm} wavelength grid must be finite and strictly increasing")
 
-        wave_hdu = fits.ImageHDU(wavelength, name=f"{band_name}_WAVELENGTH")
-        wave_hdu.header["BUNIT"] = "Angstrom"
-        flux_hdu = fits.ImageHDU(flux[np.newaxis, :], name=f"{band_name}_FLUX")
-        flux_hdu.header["BUNIT"] = FLUX_UNIT
-        ivar_hdu = fits.ImageHDU(ivar[np.newaxis, :], name=f"{band_name}_IVAR")
-        ivar_hdu.header["BUNIT"] = IVAR_UNIT
-
-        # The ETC spectrum is already sampled on the detector grid.  A
-        # one-diagonal identity matrix records that no additional LSF is being
-        # applied here; replace this when a measured JUST resolution matrix is
-        # available.
-        resolution = np.ones((1, 1, wavelength.size), dtype=np.float32)
-        resolution_hdu = fits.ImageHDU(resolution, name=f"{band_name}_RESOLUTION")
-        hdus.extend((wave_hdu, flux_hdu, ivar_hdu, resolution_hdu))
+        resolution = _arm_resolution(arm_result, wavelength.size, spectral_model)
+        hdus.extend(_band_hdus(band_name, wavelength, flux[None, :], ivar[None, :],
+                               resolution[None, :, :]))
 
         valid = ivar > 0.0
         score_columns[f"INTEG_RAW_FLUX_{band_name}"] = np.array(
@@ -159,6 +225,15 @@ def write_redrock_mock_spectrum(
             [np.nanmedian(snr[valid]) if np.any(valid) else 0.0], dtype=np.float32
         )
 
+    if spectral_model == "just_lsf":
+        sky = mock_observation[0]["sky_model"]
+        if any(arm["sky_model"] != sky for arm in mock_observation):
+            raise ValueError("sky_model must match across all arms")
+        _set_lsf_header(primary.header, sky)
+    metadata = _sky_metadata(mock_observation)
+    if metadata:
+        primary.header.update(metadata)
+        primary.header["SKYMODEL"] = "lenghu-dynamic"
     hdus.append(fits.BinTableHDU(Table(score_columns), name="SCORES"))
     fits.HDUList(hdus).writeto(output, overwrite=True, checksum=True)
     return output

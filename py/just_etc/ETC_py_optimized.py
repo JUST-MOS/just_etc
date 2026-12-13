@@ -868,14 +868,19 @@ def gsAtmTrans(obs, lambda_nm, flags, AtmTransKP=None, MKTrans_3mm=None):
 
 def gsGetNoise(spectro, obs, i_arm, fieldang, t_exp, flags,
                gsSKY_UVES_NLINES=None, gsSKY_UVES_LAMBDA=None, gsSKY_UVES_INT=None,
-               N_IR_OH_LINE=None, OHDATA=None, AtmTransKP=None, MKTrans_3mm=None):
-    """Construct noise vector and associated sky model for a spectrograph arm."""
+               N_IR_OH_LINE=None, OHDATA=None, AtmTransKP=None, MKTrans_3mm=None,
+               *, return_components=False):
+    """Return variance, sky electrons and sample factor for a spectrograph arm.
+
+    With return_components, append a dictionary of per-pixel background
+    variances in e⁻² using the spectrograph's configured sky residual.
+    """
 
     if getattr(obs, 'sky_model', 'legacy') != 'legacy':
         from .lenghu_sky import pixel_counts
         sky = pixel_counts(spectro, obs, i_arm, fieldang, t_exp)
         sf = 1.2 if spectro.Dtype[i_arm] == 1 else 1.0
-        return _background_noise(spectro, i_arm, t_exp, sky, sf)
+        return _background_noise(spectro, i_arm, t_exp, sky, sf, return_components)
 
     if gsSKY_UVES_NLINES is None:
         gsSKY_UVES_NLINES = MODEL_GS_SKY_UVES_NLINES
@@ -1105,28 +1110,27 @@ def gsGetNoise(spectro, obs, i_arm, fieldang, t_exp, flags,
         full_counts = np.interp(np.arange(Npix), pixels_to_calc, res_vals)
         Noise += full_counts
 
-    return _background_noise(spectro, i_arm, t_exp, Noise / sample_factor, sample_factor)
+    return _background_noise(spectro, i_arm, t_exp, Noise / sample_factor,
+                             sample_factor, return_components)
 
 
-def _background_noise(spectro, i_arm, t_exp, SkyMod, sample_factor):
+def _background_noise(spectro, i_arm, t_exp, SkyMod, sample_factor, return_components=False):
     """Add detector, stray light and sky subtraction variance to sky shot noise."""
     Npix = len(SkyMod)
-    Noise = SkyMod * sample_factor
-
-    for ipix in range(Npix):
-        sky_sysref = SkyMod[ipix]
-        for j in range(max(0, ipix - 1), min(Npix, ipix + 2)):
-            sky_sysref = max(sky_sysref, SkyMod[j])
-        Noise[ipix] += spectro.sysfrac ** 2 * sky_sysref ** 2
-
-    sky_sysref = (np.sum(SkyMod) * spectro.width[i_arm] * spectro.pix[i_arm] /
-                  spectro.sep[i_arm] / Npix)
-    Noise += spectro.diffuse_stray * sky_sysref * sample_factor
-
-    var = ((spectro.dark[i_arm] * t_exp * sample_factor +
-            spectro.read[i_arm] ** 2) * spectro.width[i_arm])
-    Noise += var
-
+    sky = SkyMod * sample_factor
+    peak = np.maximum.reduce([np.r_[SkyMod[0], SkyMod[:-1]], SkyMod,
+                              np.r_[SkyMod[1:], SkyMod[-1]]])
+    systematic = spectro.sysfrac ** 2 * peak ** 2
+    width = spectro.width[i_arm]
+    stray = spectro.diffuse_stray * (np.sum(SkyMod) * width * spectro.pix[i_arm] /
+                                     spectro.sep[i_arm] / Npix) * sample_factor
+    dark = spectro.dark[i_arm] * t_exp * sample_factor
+    read = spectro.read[i_arm] ** 2
+    Noise = sky + systematic + stray + (dark + read) * width
+    if return_components:
+        terms = dict(sky=sky, sky_systematic=systematic, stray=np.full(Npix, stray),
+                     dark=np.full(Npix, dark * width), read=np.full(Npix, read * width))
+        return Noise, SkyMod, sample_factor, terms
     return Noise, SkyMod, sample_factor
 
 

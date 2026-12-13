@@ -69,3 +69,4 @@ def test_etc_wrapper_updates_source_and_poisson_noise_only():
         assert (b["noise_var"][20]-a["noise_var"][20]) == pytest.approx(
             b["signal"][20]-a["signal"][20],abs=1e-8,rel=1e-10)
         np.testing.assert_allclose(b["snr"], b["snr_1exp"]*np.sqrt(2.))
+        np.testing.assert_allclose(b["response_e_per_flam"] * 1e-17, b["signal"], rtol=1e-12)

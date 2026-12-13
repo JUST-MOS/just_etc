@@ -237,7 +237,9 @@ class JUSTExposureTimeCalculator:
     """
 
     # Default JUST observing conditions
+    _SKY_DEFAULTS = dict(pwv_mm=1.5, airglow_scale=1., sky_bands=None)
     _DEFAULTS = dict(
+        **_SKY_DEFAULTS,
         skytype_hex='10003',
         sky_model='auto',
         seeing_fwhm_800=0.8,    # arcsec FWHM at 800 nm
@@ -300,7 +302,12 @@ class JUSTExposureTimeCalculator:
             seeing_fwhm_800, zenith_angle, ebv, field_angle, decenter,
             lunar_za, lunar_angle, lunar_phase, sysfrac, diffuse_stray,
             skytype_hex, sky_model. Explicit legacy sky codes select the legacy
-            background unless a Lenghu preset is also explicitly supplied.
+            background unless a Lenghu model is also explicitly supplied.
+
+        With sky_model='lenghu-dynamic', specify pwv_mm, airglow_scale
+        and optionally sky_bands. Each band maps a name to (vacuum nm,
+        photon response, sky AB mag per square arcsec). Only ground
+        radiance changes. Switching out of this model clears these inputs.
         """
         unknown = set(kwargs) - set(self._DEFAULTS)
         if unknown:
@@ -310,6 +317,10 @@ class JUSTExposureTimeCalculator:
         mode = kwargs.get('sky_model')
         if 'sky_model' in kwargs and mode not in lenghu_sky.MODELS:
             raise ValueError(f'Unknown sky_model {mode!r}')
+        if kwargs.get('sky_model', self._obs_params['sky_model']) != 'lenghu-dynamic':
+            if set(kwargs).intersection(self._SKY_DEFAULTS):
+                raise ValueError("pwv_mm, airglow_scale and sky_bands require lenghu-dynamic")
+            self._obs_params.update(self._SKY_DEFAULTS)
         if 'zenith_angle' in kwargs:
             self._explicit_zenith = True
         if mode in ('lenghu-dark', 'lenghu-half-moon'):
@@ -338,6 +349,9 @@ class JUSTExposureTimeCalculator:
         obs.lunarangle    = self._obs_params['lunar_angle']
         obs.lunarphase    = self._obs_params['lunar_phase']
         obs.sky_model = lenghu_sky.select_reference(self._obs_params["sky_model"], obs)
+        if obs.sky_model == 'lenghu-dynamic':
+            from .dynamic_sky import configure
+            configure(obs, **{k: self._obs_params[k] for k in self._SKY_DEFAULTS})
         return obs
 
     def _configure_spectro(self, n_exp):
@@ -418,17 +432,19 @@ class JUSTExposureTimeCalculator:
     # ------------------------------------------------------------------
 
     def compute_snr(self, wave_aa, flux_flam, t_exp, n_exp=1,
-                    galaxy_profile=None, offset_angle_deg=0.):
+                    galaxy_profile=None, offset_angle_deg=0., *, spectral_model="center"):
         """
-        Compute continuum SNR for an arbitrary input spectrum.
+        Compute per-pixel SNR for an arbitrary input spectrum.
 
         Parameters
         ----------
         wave_aa : array-like
-            Wavelength in Angstroms.
+            Finite, positive, strictly increasing wavelength samples in Angstroms.
         flux_flam : array-like
             Flux density in erg/s/cm²/Å (FLAM).  Use normalize_to_mag() to
-            set the correct brightness before calling this method.
+            set the correct brightness before calling this method. Zero is a
+            valid model. Masked, negative or nonfinite samples invalidate any linear
+            interpolation that needs them.
         t_exp : float
             Single-exposure time in seconds.
         n_exp : int
@@ -440,6 +456,10 @@ class JUSTExposureTimeCalculator:
         offset_angle_deg : float
             Direction of the fiber miscentering relative to the profile's
             major axis. Applied only when galaxy_profile is supplied.
+        spectral_model : {"center", "just_lsf"}
+            The default samples the source at pixel centers. Use "just_lsf"
+            for piecewise-linear FLAM without an instrumental LSF. Integrate
+            and disperse source electrons before adding detector noise.
 
         Returns
         -------
@@ -447,15 +467,41 @@ class JUSTExposureTimeCalculator:
             arm         : int    — arm index (0, 1, 2)
             wave_nm     : ndarray — wavelength grid [nm]
             wave_aa     : ndarray — wavelength grid [Å]
+            flux_intrinsic : ndarray — model FLAM on the native grid
+            response_e_per_flam : ndarray — e⁻ per unit FLAM per pixel per exposure
+            valid_mask  : ndarray — usable pixels, including zero source flux
             snr         : ndarray — SNR per pixel (combined n_exp exposures)
             signal      : ndarray — source photon counts [e⁻/pixel/exposure]
-            noise_var   : ndarray — total noise variance [e⁻²/pixel/exposure]
-            snr_1exp    : ndarray — SNR per single exposure
+            noise_var   : ndarray — effective variance [e⁻²/pixel/exposure],
+                          including the sky floor scaled for n_exp
+            snr_1exp    : ndarray — SNR using that effective variance
+
+        With "just_lsf", flux_intrinsic is a bin mean. Additional keys are
+        flux_model (noiseless calibrated FLAM), resolution (33 by npix, DESI
+        DIA convention for bin-constant inputs), source_response_e_per_flam
+        (incident pixel-center response), source_e_before_lsf (incident
+        electrons per bin) and variance_components (terms of noise_var).
+        The binned matrix loses subpixel information retained in flux_model.
+        Only use output pixels where valid_mask is true.
         """
+        if spectral_model not in ("center", "just_lsf"):
+            raise ValueError("spectral_model must be 'center' or 'just_lsf'")
         self._set_mode()
-        wave_aa  = np.asarray(wave_aa,  dtype=np.float64)
-        flux_flam = np.asarray(flux_flam, dtype=np.float64)
-        wave_nm   = wave_aa / 10.0
+        wave_aa = np.ma.asarray(wave_aa, dtype=np.float64).filled(np.nan)
+        flux_flam = np.ma.asarray(flux_flam, dtype=np.float64).filled(np.nan)
+        if (wave_aa.ndim != 1 or wave_aa.size < 2 or not np.all(np.isfinite(wave_aa))
+                or np.any(wave_aa <= 0) or np.any(np.diff(wave_aa) <= 0)):
+            raise ValueError("wave_aa requires at least two finite, positive, "
+                             "strictly increasing samples")
+        if flux_flam.shape != wave_aa.shape:
+            raise ValueError("flux_flam must match the one-dimensional wave_aa grid")
+        if not np.isfinite(t_exp) or t_exp <= 0:
+            raise ValueError("t_exp must be finite and positive")
+        if isinstance(n_exp, bool) or not isinstance(n_exp, (int, np.integer)) or n_exp < 1:
+            raise ValueError("n_exp must be a positive integer")
+        # Mask before interpolation so a bad endpoint cannot mimic a valid
+        # continuum. Interpolate in Å to preserve exact native endpoints.
+        model = np.where(np.isfinite(flux_flam) & (flux_flam >= 0), flux_flam, np.nan)
 
         obs = self._make_obs()
         sp  = self._configure_spectro(n_exp)
@@ -473,32 +519,35 @@ class JUSTExposureTimeCalculator:
                     decenter_arcsec=de, field_angle_deg=fa,
                     offset_angle_deg=offset_angle_deg)
 
-        noise_list = self._arm_noise(obs, t_exp)
+        if spectral_model == "just_lsf":
+            if getattr(self._arm_noise, "__func__", None) is not JUSTExposureTimeCalculator._arm_noise:
+                raise ValueError("just_lsf requires the native background variance components")
+        else:
+            noise_list = self._arm_noise(obs, t_exp)
 
         results = []
         for ia in range(sp.N_arms):
             Npix   = sp.npix[ia]
             lmin   = sp.lmin[ia]   # nm
             dl     = sp.dl[ia]     # nm/pixel
-            noise_vec, sf = noise_list[ia]
+            if spectral_model == "just_lsf":
+                noise_vec, _, sf, terms = ETC_py.gsGetNoise(
+                    sp, obs, ia, fa, t_exp, 0x0, return_components=True)
+            else:
+                noise_vec, sf = noise_list[ia]
 
             arm_wave_nm = lmin + dl * (np.arange(Npix) + 0.5)
 
-            # Interpolate the input spectrum onto the arm's native wavelength grid
-            flux_interp_aa = np.interp(arm_wave_nm, wave_nm, flux_flam, left=0.0, right=0.0)
+            arm_wave_aa = arm_wave_nm * 10.0
+            if spectral_model == "center":
+                flux_interp_aa = np.interp(arm_wave_aa, wave_aa, model, left=np.nan, right=np.nan)
+                supported = np.isfinite(flux_interp_aa)
+                flux_interp_aa[~supported] = 0.0
+            else:
+                supported = np.ones(Npix, dtype=bool)
 
-            # Convert FLAM [erg/s/cm²/Å] → F_nu [erg/s/cm²/Hz]
-            # F_nu = F_lam (erg/s/cm²/nm) × λ_nm² / c_nm_s
-            #   where F_lam_nm = F_lam_aa × 10
-            f_nu = flux_interp_aa * 10.0 * arm_wave_nm ** 2 / _C_NM_S
-
-            snr_1exp  = np.zeros(Npix)
-            signal    = np.zeros(Npix)
-            noise_out = np.zeros(Npix)
-
-            for ipix in range(Npix):
-                if f_nu[ipix] <= 0.0:
-                    continue
+            response = np.zeros(Npix)
+            for ipix in np.flatnonzero(supported):
                 lambda_nm = arm_wave_nm[ipix]
 
                 # Atmospheric transmission at this pixel
@@ -520,33 +569,49 @@ class JUSTExposureTimeCalculator:
                 # Effective collecting area [cm²]
                 aeff = ETC_py.gsAeff(sp, obs, ia, lambda_nm, fa) * 1e4  # m² → cm²
 
-                # Source counts  [e⁻ / pixel / exposure]
-                # counts = F_nu [erg/s/cm2/Hz] × atm × ext × geo × frac_trace
-                #          × PHOTONS_PER_ERG_1NM × λ [nm] × t_exp [s]
-                #          × Aeff [cm²]
-                #          × c/λ² × dl   (conversion Hz⁻¹ → pixel)
-                counts = (f_nu[ipix] * atm * ext * geo * frac_trace
-                          * ETC_py.PHOTONS_PER_ERG_1NM * lambda_nm * t_exp
-                          * aeff
-                          * (_C_NM_S * dl / (lambda_nm * lambda_nm)))
+                # F_nu * dnu = FLAM * (10 * dl_nm). The electron response
+                # depends on the optics and pixel width, even for a blank sky.
+                response[ipix] = (10.0 * dl * atm * ext * geo * frac_trace
+                                  * ETC_py.PHOTONS_PER_ERG_1NM * lambda_nm * t_exp * aeff)
 
-                noise_var = sf * counts + noise_vec[ipix]
-
-                if noise_var > 0:
-                    snr_1exp[ipix] = counts / math.sqrt(noise_var)
-
-                signal[ipix]    = counts
-                noise_out[ipix] = noise_var
+            valid = supported & np.isfinite(response) & (response > 0)
+            response[~valid] = 0.
+            extra = {}
+            if obs.sky_model == 'lenghu-dynamic':
+                extra['sky_metadata'] = dict(obs.sky_metadata)
+            if spectral_model == "just_lsf":
+                from .forward import project_source
+                extra["source_response_e_per_flam"] = response
+                flux_interp_aa, signal, valid, response, resolution, incident = project_source(
+                    sp, obs, ia, wave_aa, model, response)
+                extra.update(spectral_model=spectral_model, resolution=resolution,
+                             source_e_before_lsf=incident)
+            else:
+                signal = flux_interp_aa * response
+            noise_out = sf * signal + noise_vec
+            valid &= np.isfinite(noise_out) & (noise_out > 0)
+            signal[~valid] = 0.
+            noise_out[~valid] = 0.
+            if spectral_model == "just_lsf":
+                extra["flux_model"] = np.divide(signal, response, out=np.zeros(Npix), where=valid)
+                terms["source"] = sf * signal
+                extra["variance_components"] = {name: np.where(valid, var, 0.)
+                                                for name, var in terms.items()}
+            snr_1exp = np.divide(signal, np.sqrt(noise_out), out=np.zeros(Npix), where=valid)
 
             results.append(dict(
                 arm       = ia,
                 sky_model = obs.sky_model,
                 wave_nm   = arm_wave_nm,
-                wave_aa   = arm_wave_nm * 10.0,
+                wave_aa   = arm_wave_aa,
+                flux_intrinsic = flux_interp_aa,
+                response_e_per_flam = response,
+                valid_mask = valid,
                 snr_1exp  = snr_1exp,
                 snr       = snr_1exp * math.sqrt(n_exp),
                 signal    = signal,
                 noise_var = noise_out,
+                **extra,
             ))
 
         return results
@@ -556,7 +621,8 @@ class JUSTExposureTimeCalculator:
     # ------------------------------------------------------------------
 
     def simulate_mock_observation(self, wave_aa, flux_flam, t_exp, n_exp=1, seed=None,
-                                  galaxy_profile=None, offset_angle_deg=0.):
+                                  galaxy_profile=None, offset_angle_deg=0., *,
+                                  spectral_model="center"):
         """
         Simulate a mock 1D observed spectrum for JUST based on physical noise modeling.
 
@@ -576,23 +642,34 @@ class JUSTExposureTimeCalculator:
             Optional elliptical galaxy profile for the fiber coupling.
         offset_angle_deg : float
             Direction of fiber miscentering relative to the major axis.
+        spectral_model : {"center", "just_lsf"}
+            See compute_snr. Supply a spectrum without instrumental
+            broadening for "just_lsf". No deconvolution is performed.
 
         Returns
         -------
         list of dict, one per spectrograph arm, each containing:
             arm            : int — arm index (0, 1, 2)
             wave_aa        : ndarray — wavelength grid [Å]
-            flux_intrinsic : ndarray — input flux interpolated onto arm grid [erg/s/cm²/Å]
+            flux_intrinsic : ndarray — native input samples or bin means [erg/s/cm²/Å]
             flux_mock      : ndarray — simulated noisy observed spectrum [erg/s/cm²/Å]
             signal_e       : ndarray — total co-added source photon counts [e⁻]
             noise_e        : ndarray — total noise standard deviation [e⁻]
+            response_e_per_flam : ndarray — co-added e⁻ per unit physical FLAM
+            valid_mask     : ndarray — calibrated pixels, independent of noise sign
             snr            : ndarray — per-pixel SNR
+
+        With "just_lsf", the additional outputs described in compute_snr
+        refer to the coadd. variance_components sum to noise_e squared,
+        with a fully correlated sky residual across identical exposures.
+        flux_model is the expectation of flux_mock on valid pixels.
         """
-        if galaxy_profile is None:
-            results_snr = self.compute_snr(wave_aa, flux_flam, t_exp=t_exp, n_exp=n_exp)
-        else:
-            results_snr = self.compute_snr(wave_aa, flux_flam, t_exp=t_exp, n_exp=n_exp,
-                    galaxy_profile=galaxy_profile, offset_angle_deg=offset_angle_deg)
+        options = {}
+        if galaxy_profile is not None:
+            options.update(galaxy_profile=galaxy_profile, offset_angle_deg=offset_angle_deg)
+        if spectral_model != "center":
+            options["spectral_model"] = spectral_model
+        results_snr = self.compute_snr(wave_aa, flux_flam, t_exp=t_exp, n_exp=n_exp, **options)
         rng = np.random.default_rng(seed)
 
         mock_results = []
@@ -608,27 +685,38 @@ class JUSTExposureTimeCalculator:
             var_tot = var_exp * n_exp
             std_tot = np.sqrt(np.maximum(var_tot, 0.0))
 
-            # Interpolate intrinsic flux density onto arm wavelength grid
-            f_int = np.interp(w_arm, wave_aa, flux_flam, left=0.0, right=0.0)
+            response = arm["response_e_per_flam"] * n_exp
+            valid = arm["valid_mask"]
 
             # Draw random Gaussian noise realization in electron space (symmetric unbiased noise)
             noise_e_rand = rng.normal(0.0, std_tot)
             obs_e = sig_tot + noise_e_rand
 
             # Convert noisy electrons back to flux density [erg/s/cm²/Å]
-            mask = sig_tot > 0.0
-            f_mock = np.zeros_like(f_int)
-            f_mock[mask] = f_int[mask] * (obs_e[mask] / sig_tot[mask])
+            f_mock = np.divide(obs_e, response, out=np.zeros_like(obs_e), where=valid)
 
+            extra = {}
+            if 'sky_metadata' in arm:
+                extra['sky_metadata'] = dict(arm['sky_metadata'])
+            if spectral_model == "just_lsf":
+                extra.update(spectral_model=spectral_model, resolution=arm["resolution"],
+                             flux_model=arm["flux_model"],
+                             source_response_e_per_flam=arm["source_response_e_per_flam"] * n_exp,
+                             source_e_before_lsf=arm["source_e_before_lsf"] * n_exp,
+                             variance_components={name: n_exp * var for name, var in
+                                                  arm["variance_components"].items()})
             mock_results.append(dict(
                 arm            = ia,
                 sky_model      = arm["sky_model"],
                 wave_aa        = w_arm,
-                flux_intrinsic = f_int,
+                flux_intrinsic = arm["flux_intrinsic"],
+                response_e_per_flam = response,
+                valid_mask     = valid,
                 flux_mock      = f_mock,
                 signal_e       = sig_tot,
                 noise_e        = std_tot,
                 snr            = snr,
+                **extra,
             ))
 
         return mock_results
@@ -642,7 +730,7 @@ class JUSTExposureTimeCalculator:
                             t_exp_init=600.0,
                             t_exp_min=10.0, t_exp_max=86400.0,
                             rtol=0.01, max_iter=12, galaxy_profile=None,
-                            offset_angle_deg=0.):
+                            offset_angle_deg=0., *, spectral_model="center"):
         """
         Find the single-exposure time *t_exp* such that the continuum SNR
         at *ref_wave_nm* (after *n_exp* exposures) equals *target_snr*.
@@ -661,7 +749,7 @@ class JUSTExposureTimeCalculator:
         flux_flam : array-like
             Flux in erg/s/cm²/Å.
         target_snr : float
-            Desired SNR (after n_exp exposures).
+            Positive finite SNR after n_exp exposures.
         ref_wave_nm : float
             Reference wavelength in nm at which the SNR condition is applied.
             Must lie within the wavelength range of at least one spectrograph arm.
@@ -679,6 +767,9 @@ class JUSTExposureTimeCalculator:
             Optional elliptical galaxy profile for the fiber coupling.
         offset_angle_deg : float
             Direction of fiber miscentering relative to the major axis.
+        spectral_model : {"center", "just_lsf"}
+            See compute_snr. For "just_lsf", use the first arm with valid
+            coverage at the reference wavelength. The target is per pixel.
 
         Returns
         -------
@@ -690,25 +781,35 @@ class JUSTExposureTimeCalculator:
             converged   : bool
             arm         : int   — arm index where ref_wave_nm was found
         """
+        if not np.isfinite(target_snr) or target_snr <= 0:
+            raise ValueError("target_snr must be finite and positive")
         self._set_mode()
+
+        options = {}
+        if galaxy_profile is not None:
+            options.update(galaxy_profile=galaxy_profile, offset_angle_deg=offset_angle_deg)
+        if spectral_model != "center":
+            options["spectral_model"] = spectral_model
 
         def _snr_at_t(t):
             """Return SNR at ref_wave_nm for a given t_exp."""
-            if galaxy_profile is None:
-                r = self.compute_snr(wave_aa, flux_flam, t_exp=t, n_exp=n_exp)
-            else:
-                r = self.compute_snr(wave_aa, flux_flam, t_exp=t, n_exp=n_exp,
-                        galaxy_profile=galaxy_profile, offset_angle_deg=offset_angle_deg)
+            r = self.compute_snr(wave_aa, flux_flam, t_exp=t, n_exp=n_exp, **options)
             for arm_res in r:
                 wn = arm_res['wave_nm']
                 if wn[0] <= ref_wave_nm <= wn[-1]:
+                    if spectral_model == "just_lsf":
+                        # Both interpolation endpoints must be calibrated.
+                        hi = np.searchsorted(wn, ref_wave_nm)
+                        lo = hi if wn[hi] == ref_wave_nm else hi - 1
+                        if not arm_res["valid_mask"][lo:hi + 1].all():
+                            continue
                     snr_arr = arm_res['snr']
                     arm_idx = arm_res['arm']
                     # Interpolate SNR at the exact reference wavelength
                     snr_val = float(np.interp(ref_wave_nm, wn, snr_arr))
                     return snr_val, arm_idx
             raise ValueError(
-                f"ref_wave_nm={ref_wave_nm:.1f} nm is not covered by any "
+                f"ref_wave_nm={ref_wave_nm:.1f} nm is not covered by any usable "
                 f"JUST spectrograph arm (arms cover "
                 f"{self._spectro.lmin[0]:.0f}–{self._spectro.lmax[self._spectro.N_arms-1]:.0f} nm)."
             )
