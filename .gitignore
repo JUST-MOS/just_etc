@@ -226,3 +226,14 @@ limit_mag/
 doc/_build/
 compare/
 *.log
+
+# Local planning scratch and large offline validation archives
+.planning/
+doc/validation/*
+!doc/validation/justspecsimu_and_etc参数对比/
+!doc/validation/realtime_etc_20261210/
+doc/validation/realtime_etc_20261210/*
+!doc/validation/realtime_etc_20261210/just_reference_180s.png
+!doc/validation/realtime_etc_20261210/just_advice_replay.png
+!doc/validation/realtime_etc_20261210/user_guide_exports/
+!doc/validation/realtime_etc_20261210/user_guide_examples/

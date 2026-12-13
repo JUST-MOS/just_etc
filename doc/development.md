@@ -14,7 +14,7 @@
 在终端执行：
 
 ```
-cd /Users/rain/just_etc
+cd /path/to/just_etc
 
 git switch main
 git pull --ff-only
@@ -81,7 +81,7 @@ git push
 
 **5. 在 GitHub 合并，再同步本地**
 
-打开[仓库](https://github.com/RainW7/just_etc)，点击 **Compare & pull request**，确认：
+打开[仓库](https://github.com/JUST-MOS/just_etc)，点击 **Compare & pull request**，确认：
 
 - **base：`main`**
 - **compare：`branch-name`**
