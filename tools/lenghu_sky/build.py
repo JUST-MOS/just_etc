@@ -13,13 +13,18 @@ SITES = ('lasilla', 'paranal', '3060m')
 HEIGHTS = np.array([2400., 2640., 3060.])
 
 
-def extrapolate(directory, case, height):
+def extrapolate(directory, case, height, *, split=False, pwv_mm=1.5, paths=None, separation=None):
+    """Return the original sum, or the seven radiance components for a new grid."""
     template = {'dark': 'skycalc_dark_001nm_input', 'bright': 'skycalc_bright_001nm_input',
                 'zenith_dark': 'skycalc_zenith_dark_input'}[case]
     expected = json.loads((HERE / (template + '.json')).read_text())
+    expected['pwv'] = pwv_mm
+    if separation is not None:
+        expected['moon_target_sep'] = separation
     arrays = []
     for site in SITES:
-        with fits.open(directory / f'{site}_{case}.fits') as hdus:
+        path = paths[site] if paths is not None else directory / f'{site}_{case}.fits'
+        with fits.open(path) as hdus:
             expected['observatory'] = {'lasilla': '2400', 'paranal': '2640', '3060m': '3060'}[site]
             comments = '\n'.join(hdus[0].header['COMMENT'])
             params = json.loads(comments.split('Input parameters:')[-1])
@@ -49,7 +54,7 @@ def extrapolate(directory, case, height):
     dh = HEIGHTS[:2] - HEIGHTS[2]
     slope = dh @ (logs[:2] - logs[2]) / np.dot(dh, dh)
     result[usable] = np.exp(logs[2] + (height - HEIGHTS[2]) * slope)
-    return grid, result.sum(axis=0), guard
+    return grid, result if split else result.sum(axis=0), guard
 
 
 def v_ab(wave, flux):

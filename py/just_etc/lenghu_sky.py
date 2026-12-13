@@ -1,4 +1,4 @@
-"""Fixed-geometry Lenghu sky radiance and its projection onto JUST detector pixels."""
+"""Lenghu sky selection and projection of ground radiance onto detector pixels."""
 from functools import lru_cache
 import math
 import warnings
@@ -9,12 +9,12 @@ from astropy.io import fits
 from .resources import DATA_DIR
 
 ZENITH_DEG = math.degrees(math.acos(1 / 1.2))
-MODELS = ('auto', 'lenghu-dark', 'lenghu-half-moon', 'legacy')
+MODELS = ('auto', 'lenghu-dark', 'lenghu-half-moon', 'legacy', 'lenghu-dynamic')
 
 
 def select_reference(model, obs):
-    if model == 'legacy':
-        return 'legacy'
+    if model in ('legacy', 'lenghu-dynamic'):
+        return model
     if model not in MODELS:
         raise ValueError(f'Unknown sky_model {model!r}')
     reference = None
@@ -49,7 +49,10 @@ def pixel_counts(sp, obs, arm, field, seconds):
     """Integrate incident photons and redistribute them using the native instrument LSF."""
     from . import ETC_py_optimized as engine
 
-    wave, flux = reference_spectrum(obs.sky_model)
+    if obs.sky_model == 'lenghu-dynamic':
+        wave, flux = obs.ground_sky
+    else:
+        wave, flux = reference_spectrum(obs.sky_model)
     n, dl = int(sp.npix[arm]), sp.dl[arm]
     lo, hi = sp.lmin[arm], sp.lmin[arm] + n * dl
     if lo < wave[0] - 1e-8 or hi > wave[-1] + 1e-8:
