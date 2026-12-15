@@ -12,6 +12,19 @@ def test_default_source_atmosphere_matches_native_engine():
         assert calc._source_atmospheric_transmission(obs, wavelength_nm) == engine.gsAtmTrans(obs, wavelength_nm, 0x0)
 
 
+def test_zero_response_has_no_calibrated_flux():
+    class Blocked(JUSTExposureTimeCalculator):
+        def _source_atmospheric_transmission(self, obs, lambda_nm):
+            return 0.
+
+    calc = Blocked(calc_mode="fast")
+    calc._spectro.npix[:] = 64
+    for arm in calc.simulate_mock_observation([3600., 9300.], [1e-17, 1e-17], 650., seed=42):
+        assert not arm["valid_mask"].any()
+        assert not arm["response_e_per_flam"].any()
+        assert not arm["flux_mock"].any()
+
+
 def test_research_subclass_can_replace_source_transmission():
     class FixedSourceAtmosphere(JUSTExposureTimeCalculator):
         def __init__(self, transmission):

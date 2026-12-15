@@ -1,0 +1,6 @@
+{"event":"sample","time_s":-8,"guide_measured_s":-12,"sky_measured_s":-15,"source_factor":1.0,"sky_factor":1.0}
+{"event":"open","time_s":0}
+{"event":"sample","time_s":30,"guide_measured_s":27,"sky_measured_s":24,"source_factor":0.76,"sky_factor":1.45}
+{"event":"sample","time_s":60,"guide_measured_s":56,"sky_measured_s":52,"source_factor":0.86,"sky_factor":1.30}
+{"event":"tick","time_s":105}
+{"event":"tick","time_s":125}

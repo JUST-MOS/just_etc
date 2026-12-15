@@ -6,6 +6,14 @@ for the Jiaotong University Spectroscopic Telescope (JUST). It includes a
 Numba-accelerated ETC engine, a Python API, a command-line calculator, the
 instrument configuration, and 40 example FITS spectral templates.
 
+The `real-time observing guide (中文) <doc/realtime_observing_zh.md>`_
+shows how to forecast exposure time for a target S/N or reference depth,
+read a live stream of observing conditions, and interpret the output.
+The `PDF <doc/validation/realtime_etc_20261210/user_guide_exports/realtime_observing_zh.pdf>`_,
+`offline HTML <doc/validation/realtime_etc_20261210/user_guide_exports/realtime_observing_zh.html>`_
+and `worked examples <doc/validation/realtime_etc_20261210/user_guide_exports/observing_examples.zip>`_
+are available for observers.
+
 Installation
 ------------
 
@@ -14,7 +22,7 @@ Matplotlib versions. A current Python environment is recommended for new install
 
 .. code-block:: bash
 
-    git clone https://https://github.com/JUST-MOS/just_etc.git
+    git clone https://github.com/JUST-MOS/just_etc.git
     cd just_etc
     python -m pip install .
     just-etc --help
@@ -109,14 +117,17 @@ Repository layout
 
 .. code-block:: text
 
-    py/just_etc/          Python API, engine, CLI, model tables and tests
+    py/just_etc/          Python API, engine, CLI, sky/LSF/realtime/calibration modules and tests
       data/spec.dat      Installed default instrument configuration
+      data/sky/          Installed Lenghu 4300 m reference and dynamic sky FITS tables
       data/templates/    Installed FITS template library
-      test/              Resource, numerical and CLI regression tests
+      test/              Resource, numerical, forward-model, sky and CLI regression tests
     bin/                 CLI launcher and configurable PBS example
-    doc/                 Current documentation, API reference and historical notes
+    doc/                 User guides, API reference, validation summary and historical notes
     etc/                 Editable spec.dat example and optional modulefile
-    examples/            Research, plotting, batch and Redrock workflows
+    examples/            Research, plotting, realtime, batch and Redrock workflows
+    tools/lenghu_sky/    Reproducible scripts and checksums for building Lenghu sky FITS
+    CHANGELOG.md         Version history and release notes
     pyproject.toml       PEP 517 build-system configuration
     setup.cfg            Package metadata, dependencies and entry points
     setup.py             Compatibility shim for the original Python 3.6 environment
@@ -131,6 +142,11 @@ Documentation and validation
 
 * `中文入门 <doc/quickstart_zh.md>`_
 * `API and scientific conventions <doc/usage.md>`_
+* `Lenghu 4300 m sky & dynamic sky model <doc/lenghu_sky.md>`_
+* `Real-time observing exposure guide (中文) <doc/realtime_observing_zh.md>`_
+* `Cross-night response transfer <doc/response_transfer.rst>`_
+* `Validation summary (2026-12-13) <doc/validation_summary_20261213.md>`_
+* `Changelog <CHANGELOG.md>`_
 * `Migration and file inventory <doc/migration.md>`_
 * `Git maintenance guide <doc/development.md>`_
 * `Research workflows <examples/README.md>`_
@@ -147,3 +163,13 @@ DESI/Redrock workflows require their own dependencies and input datasets. The
 ``examples/simulate_justspecsim_spectrum.py`` bridge additionally requires a
 ``just_specsim`` checkout containing its BGS basis templates; see
 ``examples/README.md`` for the unit convention and command-line example.
+
+JUST sky background
+-------------------
+
+The bundled JUST instrument uses the Lenghu 4300 m dark-sky reference at
+airmass 1.2. Use ``just-etc --sky-model lenghu-half-moon`` for the half-Moon
+reference or ``--sky-model legacy`` for the earlier background.
+Select ``--sky-model lenghu-dynamic`` to vary lunar geometry, airglow
+and water vapor, with optional sky monitor photometry. See the
+`sky model and observing conditions <doc/lenghu_sky.md>`_.

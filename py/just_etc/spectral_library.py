@@ -10,12 +10,9 @@ from astropy.io import fits
 from astropy.table import Table
 
 from .just_etc_api import JUSTExposureTimeCalculator
-from .redrock import _flux_and_ivar
-
-
-_BANDS = ("b", "r", "z")
-_FLUX_UNIT = "10**-17 erg/(s cm**2 Angstrom)"
-_IVAR_UNIT = "10**34 (s**2 cm**4 Angstrom**2)/erg**2"
+from .lenghu_sky import ZENITH_DEG
+from .redrock import (ARM_BANDS as _BANDS, _arm_resolution, _band_hdus,
+                      _flux_and_ivar, _set_lsf_header, _sky_metadata)
 
 
 def _process_chunk(args):
@@ -29,28 +26,27 @@ def _process_chunk(args):
         n_exp,
         seeing_fwhm,
         zenith_angle,
-        calc_mode,
+        calc_mode, sky_model, spectral_model, sky_options,
     ) = args
 
     etc = JUSTExposureTimeCalculator(calc_mode=calc_mode)
     etc.set_obs_conditions(
         seeing_fwhm_800=seeing_fwhm,
-        zenith_angle=zenith_angle,
+        zenith_angle=zenith_angle, sky_model=sky_model, **sky_options,
     )
 
     flux_by_band = {band: [] for band in _BANDS}
     ivar_by_band = {band: [] for band in _BANDS}
     resolution_by_band = {band: [] for band in _BANDS}
     wave_by_band = {}
+    options = {} if spectral_model == "center" else {"spectral_model": spectral_model}
+    selected_sky = None
+    metadata = None
 
     for flux_1e17, target_id in zip(flux_chunk, target_ids):
-        flux_flam = np.nan_to_num(
-            np.asarray(flux_1e17, dtype=np.float64),
-            nan=0.0,
-            posinf=0.0,
-            neginf=0.0,
-        ) * 1.0e-17
-        flux_flam = np.maximum(flux_flam, 0.0)
+        # The ETC needs the original invalid samples to mask interpolation
+        # intervals. Substituting zero here would create valid sky pixels.
+        flux_flam = np.asarray(flux_1e17, dtype=np.float64) * 1.0e-17
 
         mock_observation = etc.simulate_mock_observation(
             wave_aa,
@@ -58,10 +54,15 @@ def _process_chunk(args):
             t_exp=t_exp,
             n_exp=n_exp,
             seed=int(target_id) % (2**31 - 1),
+            **options,
         )
         arm_indices = [int(result["arm"]) for result in mock_observation]
         if sorted(arm_indices) != list(range(len(_BANDS))):
             raise ValueError(f"expected one result for each JUST arm, got {arm_indices}")
+        info = _sky_metadata(mock_observation)
+        if metadata is not None and metadata != info:
+            raise ValueError("sky_metadata must match across all targets")
+        metadata = info
 
         for arm_result in mock_observation:
             arm_index = int(arm_result["arm"])
@@ -84,19 +85,20 @@ def _process_chunk(args):
 
             flux_by_band[band].append(flux_arm)
             ivar_by_band[band].append(ivar_arm)
-            # The ETC mock spectrum is sampled on the detector wavelength grid.
-            # This identity kernel preserves the convention of the batch example;
-            # it does not model the JUST line-spread function.
             resolution_by_band[band].append(
-                np.ones((1, wave_arm.size), dtype=np.float32)
+                _arm_resolution(arm_result, wave_arm.size, spectral_model)
             )
+            if selected_sky is None:
+                selected_sky = arm_result["sky_model"]
+            elif selected_sky != arm_result["sky_model"]:
+                raise ValueError("sky_model must match across all arms and targets")
 
     return (
         chunk_index,
         wave_by_band,
         flux_by_band,
         ivar_by_band,
-        resolution_by_band,
+        resolution_by_band, selected_sky, metadata,
     )
 
 
@@ -145,11 +147,20 @@ def convert_to_redrock_format(
     t_exp=900.0,
     n_exp=4,
     seeing_fwhm=0.8,
-    zenith_angle=45.0,
+    zenith_angle=None,
     nproc=None,
     target_ids=None,
     calc_mode="fast",
     verbose=False,
+    sky_model="auto",
+    spectral_model="center",
+    *,
+    lunar_za=None,
+    lunar_angle=None,
+    lunar_phase=None,
+    pwv_mm=None,
+    airglow_scale=None,
+    sky_bands=None,
 ):
     """Simulate a spectral library with JUST and write Redrock-compatible FITS.
 
@@ -160,9 +171,9 @@ def convert_to_redrock_format(
     flux : array-like, shape (n_spectra, n_wave) or (n_wave,)
         Input spectra in the Redrock scale of
         ``10^-17 erg s^-1 cm^-2 Angstrom^-1``. A one-dimensional spectrum is
-        accepted and written as a one-target library. Non-finite input fluxes
-        are set to zero and negative fluxes are clipped to zero, matching the
-        behavior of the original batch example.
+        accepted and written as a one-target library. Masked, negative or nonfinite
+        model samples and interpolation intervals that depend on them have
+        zero IVAR. A true zero model retains background noise and weight.
     output : str or pathlib.Path
         Output FITS path. An existing file at this path is overwritten.
     t_exp : float
@@ -172,7 +183,14 @@ def convert_to_redrock_format(
     seeing_fwhm : float
         Seeing FWHM at 800 nm in arcseconds.
     zenith_angle : float
-        Zenith angle in degrees.
+        Zenith angle in degrees. Defaults to X=1.2 (45 degrees for legacy).
+    sky_model : str
+        auto, lenghu-dark, lenghu-half-moon, lenghu-dynamic, or legacy.
+    lunar_za, lunar_angle, lunar_phase : float, optional
+        Moon zenith angle and separation in degrees, phase from 0 to 1.
+    pwv_mm, airglow_scale, sky_bands : optional
+        Dynamic sky parameters as in set_obs_conditions. One shared
+        observing state is used for the whole library.
     nproc : int or None
         Worker process count. ``None`` or a non-positive value uses the
         available CPU count, capped at the number of spectra. Use ``1`` for a
@@ -184,6 +202,10 @@ def convert_to_redrock_format(
         ETC calculation mode.
     verbose : bool
         Print progress and output information.
+    spectral_model : {"center", "just_lsf"}
+        The default samples pixel centers and writes an identity resolution.
+        Use ``just_lsf`` for the theoretical JUST line-spread function and
+        pixel integration. Supply a source without instrumental broadening.
 
     Returns
     -------
@@ -192,12 +214,14 @@ def convert_to_redrock_format(
 
     Notes
     -----
-    The output resolution arrays use an identity kernel, as in the original
-    batch example; this does not represent a measured or modeled JUST
-    line-spread function.
+    For ``just_lsf``, the resolution images have one calibrated DIA matrix
+    per target and arm. Zero IVAR marks incomplete kernel support, including
+    the ends of each arm.
     """
-    wave_aa = np.asarray(wave, dtype=np.float64)
-    flux_library = np.asarray(flux, dtype=np.float64)
+    if spectral_model not in ("center", "just_lsf"):
+        raise ValueError("spectral_model must be 'center' or 'just_lsf'")
+    wave_aa = np.ma.asarray(wave, dtype=np.float64).filled(np.nan)
+    flux_library = np.ma.asarray(flux, dtype=np.float64).filled(np.nan)
     if wave_aa.ndim != 1 or wave_aa.size < 2:
         raise ValueError("wave must be a one-dimensional array with at least two samples")
     if not np.all(np.isfinite(wave_aa)) or not np.all(np.diff(wave_aa) > 0.0):
@@ -216,6 +240,8 @@ def convert_to_redrock_format(
         raise ValueError("n_exp must be a positive integer")
     if not np.isfinite(seeing_fwhm) or seeing_fwhm <= 0.0:
         raise ValueError("seeing_fwhm must be finite and positive")
+    if zenith_angle is None:
+        zenith_angle = 45.0 if sky_model == "legacy" else ZENITH_DEG
     if not np.isfinite(zenith_angle) or zenith_angle < 0.0:
         raise ValueError("zenith_angle must be finite and non-negative")
 
@@ -234,6 +260,9 @@ def convert_to_redrock_format(
     start_time = time.time()
 
     index_chunks = np.array_split(np.arange(n_spectra), nproc)
+    sky_options = dict(lunar_za=lunar_za, lunar_angle=lunar_angle, lunar_phase=lunar_phase,
+                       pwv_mm=pwv_mm, airglow_scale=airglow_scale, sky_bands=sky_bands)
+    sky_options = {k: v for k, v in sky_options.items() if v is not None}
     tasks = [
         (
             chunk_index,
@@ -244,7 +273,7 @@ def convert_to_redrock_format(
             int(n_exp),
             float(seeing_fwhm),
             float(zenith_angle),
-            calc_mode,
+            calc_mode, sky_model, spectral_model, sky_options,
         )
         for chunk_index, indices in enumerate(index_chunks)
     ]
@@ -274,8 +303,14 @@ def convert_to_redrock_format(
     flux_by_band = {}
     ivar_by_band = {}
     resolution_by_band = {}
+    ordered_results = [chunk_results[index] for index in range(len(tasks))]
+    selected_sky = ordered_results[0][5]
+    if any(result[5] != selected_sky for result in ordered_results):
+        raise ValueError("sky_model must match across all chunks")
+    metadata = ordered_results[0][6]
+    if any(result[6] != metadata for result in ordered_results):
+        raise ValueError("sky_metadata must match across all chunks")
     for band in _BANDS:
-        ordered_results = [chunk_results[index] for index in range(len(tasks))]
         wave_by_band[band] = ordered_results[0][1][band]
         flux_by_band[band] = np.concatenate(
             [np.asarray(result[2][band]) for result in ordered_results], axis=0
@@ -288,6 +323,11 @@ def convert_to_redrock_format(
         )
 
     primary = fits.PrimaryHDU()
+    primary.header.update(metadata)
+    if spectral_model == "just_lsf":
+        _set_lsf_header(primary.header, selected_sky)
+    else:
+        primary.header["SKYMODEL"] = selected_sky
     primary.header["ORIGIN"] = "JUST ETC"
     primary.header["CONTENT"] = "Redrock-compatible simulated spectral library"
     primary.header["EXPTIME"] = (float(t_exp), "Seconds per exposure")
@@ -303,32 +343,16 @@ def convert_to_redrock_format(
     scores["TARGETID"] = target_ids
     for band in _BANDS:
         upper_band = band.upper()
-        wave_hdu = fits.ImageHDU(wave_by_band[band], name=f"{upper_band}_WAVELENGTH")
-        wave_hdu.header["BUNIT"] = "Angstrom"
-        flux_hdu = fits.ImageHDU(
-            flux_by_band[band].astype(np.float32), name=f"{upper_band}_FLUX"
-        )
-        flux_hdu.header["BUNIT"] = _FLUX_UNIT
-        ivar_hdu = fits.ImageHDU(
-            ivar_by_band[band].astype(np.float32), name=f"{upper_band}_IVAR"
-        )
-        ivar_hdu.header["BUNIT"] = _IVAR_UNIT
-        resolution_hdu = fits.ImageHDU(
-            resolution_by_band[band].astype(np.float32),
-            name=f"{upper_band}_RESOLUTION",
-        )
-        hdus.extend((wave_hdu, flux_hdu, ivar_hdu, resolution_hdu))
+        hdus.extend(_band_hdus(upper_band, wave_by_band[band], flux_by_band[band],
+                               ivar_by_band[band], resolution_by_band[band]))
 
-        scores[f"INTEG_RAW_FLUX_{upper_band}"] = np.mean(
-            flux_by_band[band], axis=1
-        )
-        scores[f"MEDIAN_RAW_FLUX_{upper_band}"] = np.median(
-            flux_by_band[band], axis=1
-        )
-        scores[f"SNR_{upper_band}"] = np.mean(
-            flux_by_band[band] * np.sqrt(np.maximum(0.0, ivar_by_band[band])),
-            axis=1,
-        )
+        # Ignore masked padding in all summaries. For an entirely unsupported
+        # arm use the same zero convention as the single-target writer.
+        ivar = ivar_by_band[band]
+        flux = np.ma.array(flux_by_band[band], mask=ivar <= 0.)
+        scores[f"INTEG_RAW_FLUX_{upper_band}"] = flux.mean(axis=1).filled(0.).astype(np.float32)
+        scores[f"MEDIAN_RAW_FLUX_{upper_band}"] = np.ma.median(flux, axis=1).filled(0.)
+        scores[f"SNR_{upper_band}"] = (flux * np.sqrt(ivar)).mean(axis=1).filled(0.).astype(np.float32)
 
     hdus.append(fits.BinTableHDU(scores, name="SCORES"))
     fits.HDUList(hdus).writeto(output, overwrite=True, checksum=True)

@@ -1,8 +1,20 @@
-include LICENSE README.rst requirements.txt setup.cfg
+include LICENSE README.rst CHANGELOG.md requirements.txt setup.cfg
+recursive-include tools/lenghu_sky *.py *.json *.xml *.sha256
 recursive-include bin *
 recursive-include doc *.rst *.md *.py *.png
+prune doc/_build
+prune doc/validation
+recursive-include doc/validation/justspecsimu_and_etc参数对比 *.md *.png
+include doc/validation/realtime_etc_20261210/just_reference_180s.png
+include doc/validation/realtime_etc_20261210/just_advice_replay.png
+include doc/validation/realtime_etc_20261210/user_guide_exports/realtime_observing_zh.pdf
+include doc/validation/realtime_etc_20261210/user_guide_exports/realtime_observing_zh.html
+include doc/validation/realtime_etc_20261210/user_guide_exports/observing_examples.zip
+include doc/validation/realtime_etc_20261210/user_guide_exports/guide.css
+include doc/validation/realtime_etc_20261210/user_guide_exports/export_guide.py
+recursive-include doc/validation/realtime_etc_20261210/user_guide_examples *.md *.py *.jsonl
 recursive-include etc *
 recursive-include examples *.py *.md
-recursive-include py/just_etc/data *.dat *.fits
+include examples/realtime_conditions.jsonl examples/realtime_dark_reference.json
+recursive-include py/just_etc/data *.dat *.fits *.txt
 global-exclude *.pyc *.nbc *.nbi .DS_Store
-prune doc/_build

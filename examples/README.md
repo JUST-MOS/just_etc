@@ -12,6 +12,7 @@ scratch script as a supported entry point.
 | `show_mock_spectra.py` | Noisy JUST spectra for four representative galaxy targets | `output/mock_spectra/ssp_dwarf_mock_spectrum_demo.png` |
 | `simulate_mock_spectrum.py` | Generate a Redrock-compatible noisy JUST FITS spectrum from a template | `output/just_mock_spectrum.fits` |
 | `simulate_justspecsim_spectrum.py` | Generate a BGS galaxy with `just_specsim`, observe it with JUST ETC, and write Redrock FITS plus a diagnostic plot | `output/justspecsim_redrock.fits`, `output/justspecsim_redrock_spectrum.png` |
+| `advise_exposure.py` | Real-time single-exposure S/N and reference-depth advisor from streaming conditions JSONL | JSONL to stdout (see `doc/realtime_observing_zh.md`) |
 
 Install `just_etc`, then run the examples from any writable directory:
 
@@ -110,14 +111,13 @@ DECam r magnitude is desired.
 
 The bridge must run in one Python >=3.10 environment containing the runtime dependencies
 of both packages; the legacy Python 3.6 `base` environment cannot import the current
-`just_specsim`. For a source-tree run in the configured `desi` environment, use:
+`just_specsim`. For a source-tree run in a Python >=3.10 environment, use:
 
 ```sh
-cd /Users/rain/just_etc
-PYTHONPATH=/Users/rain/just_etc/py \
-    /Users/rain/miniconda3/envs/desi/bin/python \
+cd /path/to/just_etc
+PYTHONPATH="$PWD/py" python \
     examples/simulate_justspecsim_spectrum.py \
-    --just-specsim-root /Users/rain/just_specsim \
+    --just-specsim-root /path/to/just_specsim \
     --redshift 0.1 --absolute-magnitude-r -21 --color-gr 0.7 \
     --exposure-time 900 --exposures 4 \
     --output output/justspecsim_redrock.fits \

@@ -131,14 +131,18 @@ def compute_snr_with_mixture(calc, wave_aa, flux_flam, t_exp, n_exp, profile,
                             decenter, fa, 0) for w in wave])
         if np.any(old_geo <= 0):
             raise ValueError("invalid original geometric throughput")
-        counts = arm["signal"] * (np.interp(wave, nodes, new_geo)/old_geo)
+        ratio = np.interp(wave, nodes, new_geo)/old_geo
+        response = arm["response_e_per_flam"] * ratio
+        counts = arm["signal"] * ratio
         sample_factor = 1.2 if sp.Dtype[arm["arm"]] == 1 else 1.
         variance = arm["noise_var"] + sample_factor*(counts-arm["signal"])
         if np.any(~np.isfinite(variance)) or np.any(variance < 0):
             raise ValueError("invalid variance after updating source counts")
         snr = np.divide(counts, np.sqrt(variance), out=np.zeros_like(counts), where=variance > 0)
         updated = dict(arm)
-        updated.update(signal=counts, noise_var=variance, snr_1exp=snr,
+        updated.update(response_e_per_flam=response,
+                       valid_mask=arm["valid_mask"] & (response > 0) & (variance > 0),
+                       signal=counts, noise_var=variance, snr_1exp=snr,
                        snr=snr*np.sqrt(n_exp))
         out.append(updated)
     return out
