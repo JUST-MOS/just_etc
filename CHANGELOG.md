@@ -3,6 +3,13 @@
 All notable changes to `just_etc` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package adheres to Semantic Versioning.
 
+## [1.2.1] - 2026-12-16
+
+### Release Maintenance
+
+- Bumps package version to `1.2.1` to publish a clean, version-matched GitHub Release and distribution artifacts (`sdist` and `wheel`) containing the full feature set merged in PR #2 (`2861a55`).
+- The earlier `v1.2.0` tag accidentally pointed to pre-merge commit `e78c650` (`1.1.0`) and was blocked by the release version check without publishing packages; per release policy, the existing `v1.2.0` tag is left untouched and superseded by `v1.2.1`.
+
 ## [1.2.0] - 2026-12-14
 
 This release delivers the real-time single-exposure observing advisor, the P0 zero-flux background noise fix, the opt-in 1D forward spectral model (`just_lsf`), the offline Lenghu 4300 m dynamic ground-sky model with multi-band monitor photometry, and five standalone empirical calibration/extraction diagnostic modules.
